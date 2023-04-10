@@ -1,5 +1,25 @@
+# advent of code 2022 day 1 
+# --- part 1
+
+# Read input from day1.txt
 # Read input from day1.txt
 input = File.read("day1.txt")
+
+# lines are separated by a blank line
+# so we can split the lines into groups by splitting on the blank line
+groups = input.split("\n\n")
+
+# for each group, sum the numbers in the group
+# then find the bigger group
+biggest_group = groups.map do |group|
+  group.split.map(&:to_i).sum
+end.max
+
+# print the biggest group
+puts "Part 1: The Elf carrying the most Calories is carrying #{biggest_group} Calories"
+
+
+# --- part 2
 
 # Split input into individual lines
 lines = input.split("\n")
@@ -33,14 +53,8 @@ end
 # Sort the Elves by the number of Calories they are carrying, from most to least
 calories = calories.sort_by { |elf, calories| -calories }
 
-# Print the names and number of Calories carried by the top three Elves
-puts "The top three Elves are:"
-calories[0,3].each do |elf, calories|
-  puts "#{elf}: #{calories} Calories"
-end
-
 # Calculate the total number of Calories carried by the top three Elves
 total_calories = calories[0,3].inject(0) { |sum, (_, calories)| sum + calories }
 
 # Print the total number of Calories carried by the top three Elves
-puts "These Elves are carrying a total of #{total_calories} Calories"
+puts "Part 2: The top three Elves carrying the most Calories are carrying a total of #{total_calories} Calories"
