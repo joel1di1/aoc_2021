@@ -13,3 +13,7 @@
 .DS_Store
 .byebug_history
 .idea
+# AoC inputs must not be published (https://adventofcode.com/about)
+*.txt
+!LICENSE.txt
+inputs/
