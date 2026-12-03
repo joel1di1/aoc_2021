@@ -20,7 +20,15 @@ end
 
 puts "part 1: #{total_distance}"
 
+puts 6*program.count('r')
+
+max_distance = 
+  (6 * program.count('r')) + 
+  (6 * program.count('o')) + 
+  (6 * program.count('y')) + 
+  (6 * program.count('g')) + 
+  (6 * program.count('b')) + 
+  (6 * program.count('v')) -5
 
 
-
-
+puts "part 2: #{max_distance}"
