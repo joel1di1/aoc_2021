@@ -21,5 +21,6 @@ end
 
 puts "part 1: #{total_distance}"
 
-max_distance = (6*program.size) - 5
+max_distance = (6 * program.size) - 5
+
 puts "part 2: #{max_distance}"
