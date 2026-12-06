@@ -94,3 +94,19 @@ reached = Set.new([0])
 end
 
 puts "part1: #{reached.to_a.sum}"
+
+reached = Set.new([0])
+previous_reached = nil
+
+while previous_reached != reached
+  previous_reached = Set.new(reached)
+  ints = reached.to_a
+  reached.merge(buttons.flat_map do |button|
+    ints.map do |number|
+      apply_button(number, button)
+    end
+  end)
+  reached.reject! { |n| n>=10000 }
+end
+
+puts "part2: #{reached.to_a.sum}"
