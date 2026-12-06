@@ -161,4 +161,34 @@ current = top_left_light
   current = current.bottom
 end
 
-puts "Middle light after moving down and right: #{current}"
+puts "part1: #{current}"
+
+light1 = lights[1]
+light2 = lights[2]
+light3 = lights[3]
+
+def coord(light)
+  x = 0
+  y = 0
+  current = light
+  while current.left
+    current = current.left
+    x += 1
+  end
+  current = light
+  while current.bottom
+    current = current.bottom
+    y += 1
+  end
+  [x, y]
+end
+
+puts "coord light1: #{coord(light1)}"
+puts "coord light2: #{coord(light2)}"
+puts "coord light3: #{coord(light3)}"
+
+x, y = coord(lights[2026])
+x += (47 - coord(light1)[0])
+y += (30 - coord(light1)[1])
+
+puts "part2: #{[x, y].join(',')}"
