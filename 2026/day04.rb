@@ -2,23 +2,15 @@ require_relative '../fwk'
 
 sequences = File.readlines(File.join(__dir__, 'day04.txt')).map(&:chomp)
 
-def sub_sequence_matches_pattern?(sub_sequence, pattern)
+def sequence_matches_pattern?(sequence, pattern)
   # compare chars, ? matches any char
-  sub_sequence_chars = sub_sequence.chars
+  sequence_chars = sequence.chars
   pattern_chars = pattern.chars
   
-  sub_sequence_chars.each_with_index do |s_char, i|
+  sequence_chars.each_with_index do |s_char, i|
     return false unless s_char == '?' || s_char == pattern_chars[i % pattern_chars.length]
   end
   true
-end
-
-def sequence_matches_pattern?(sequence, pattern)
-  sub_sequence = sequence
-
-  sub_sequence = sub_sequence[pattern.length..] while sub_sequence && sub_sequence_matches_pattern?(sub_sequence, pattern)
-
-  sub_sequence.nil? || sub_sequence.empty?
 end
 
 def possible_patterns(pattern)
@@ -31,27 +23,35 @@ def possible_patterns(pattern)
   end
 end
 
-def compute_sequence_size(sequence)
-  # puts "sequence: #{sequence}"
-  # loop over the slices (first with one char, then with 2, then with 3, etc.)
-  (1..sequence.length).find do |slice_size|
-    original_pattern = sequence[0, slice_size]
-    rest_sequence = sequence[slice_size..]
+# check if a pattern of that size can even exists
+def any_sequence_possible_for(sequence, slice_size) # rubocop:disable Naming/PredicateMethod
+  pattern = sequence[0, slice_size].chars
+  # for pattern position i, check all characters at positions i + k * slice_size in the sequence
+  # are the same character or ?
+  # if there are 2 different characters at the same offset, the pattern is not possible
+  pattern.each_with_index do |_, i|
+    first_char_found = nil
 
-    all_patterns = possible_patterns(original_pattern)
-    all_patterns.any? do |pattern|
-      sequence_matches_pattern?(rest_sequence, pattern)
+    char_index = i
+    while char_index < sequence.length
+      current_char = sequence[char_index]
+
+      return false if current_char != '?' && first_char_found && first_char_found != current_char  
+
+      first_char_found = current_char if first_char_found.nil? && current_char != '?'
+        
+      char_index += pattern.size
     end
   end
+  true
 end
 
-## test sequence_matches_pattern?
-# rgbrgbrgbr => 3
-# ?rv => 2
-# o??v???y => 
-# ??bg?v?? => 
-# ??b????? => 1
-# ??? => 1
+def compute_sequence_size(sequence)
+  # loop over the slices (first with one char, then with 2, then with 3, etc.)
+  (1..sequence.length).find do |slice_size|
+    any_sequence_possible_for(sequence, slice_size)
+  end
+end
 
 iter = 0
 total = sequences.inject(0) do |sum, sequence| 
@@ -63,6 +63,5 @@ puts "part 1: #{total}"
 
 # concat all sequence into one string
 all_sequences = sequences.join
-puts "all_sequences: #{all_sequences}"
 
-puts "compute_sequence_size for all_sequences: #{compute_sequence_size(all_sequences)}"
+puts "part 2: #{compute_sequence_size(all_sequences)}"
