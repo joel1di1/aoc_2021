@@ -3,10 +3,10 @@
   "configurations": [
     {
       "type": "rdbg",
-      "name": "Debug 2025 Day 9",
+      "name": "Current file",
       "request": "launch",
-      "script": "${workspaceFolder}/2025/day9.rb",
-      "cwd": "${workspaceFolder}"
+      "script": "${file}",
+      "cwd": "${fileDirname}"
     }
   ]
 }
