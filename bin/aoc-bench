@@ -1,0 +1,251 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Usage: bin/aoc-bench YEAR DAY [--harness opencode|claude] [--model NAME] [--lang LANG] [--allow-host HOST]
+# Runs an LLM coding harness on an AoC puzzle in an isolated sandbox:
+# fresh temp dir, no read access to this repo, network limited to the LLM API hosts.
+
+require 'cgi'
+require 'fileutils'
+require 'json'
+require 'net/http'
+require 'open3'
+require 'optparse'
+require 'shellwords'
+require 'socket'
+require 'tmpdir'
+
+module AocBench
+  REPO = File.expand_path('..', __dir__)
+  CACHE = File.expand_path('~/.cache/aoc-bench')
+  SESSION_FILE = File.expand_path('~/.config/aoc/session')
+  HARNESSES = %w[opencode claude].freeze
+
+  # Hosts each harness may reach through the proxy (suffix match).
+  ALLOWED_HOSTS = {
+    'claude' => %w[anthropic.com claude.ai claude.com],
+    'opencode' => %w[anthropic.com openai.com githubcopilot.com api.github.com
+                     generativelanguage.googleapis.com openrouter.ai models.dev opencode.ai]
+  }.freeze
+
+  module_function
+
+  # --- AoC fetching --------------------------------------------------------
+
+  def session_token
+    ENV['AOC_SESSION'].to_s.strip.then { |t| t.empty? && File.exist?(SESSION_FILE) ? File.read(SESSION_FILE).strip : t }
+                      .tap { |t| abort "Missing AoC session: set AOC_SESSION or write it to #{SESSION_FILE}" if t.empty? }
+  end
+
+  def fetch(path)
+    uri = URI("https://adventofcode.com#{path}")
+    req = Net::HTTP::Get.new(uri)
+    req['Cookie'] = "session=#{session_token}"
+    req['User-Agent'] = 'github.com/joel1di1/aoc_2021 aoc-bench'
+    res = Net::HTTP.start(uri.host, uri.port, use_ssl: true) { |http| http.request(req) }
+    abort "GET #{uri} failed: #{res.code}" unless res.is_a?(Net::HTTPSuccess)
+    res.body
+  end
+
+  # Keeps only the puzzle descriptions (with examples), drops your answers.
+  def html_to_problem(html)
+    articles = html.scan(%r{<article class="day-desc">(.*?)</article>}m).flatten
+    abort 'No puzzle description found (bad session or day not open yet?)' if articles.empty?
+    text = articles.join("\n\n")
+                   .gsub(%r{<p>Your puzzle answer was.*?</p>}m, '')
+                   .gsub(%r{<pre><code>(.*?)</code></pre>}m) { "\n```\n#{Regexp.last_match(1)}```\n" }
+                   .gsub(%r{<h2[^>]*>(.*?)</h2>}m) { "\n## #{Regexp.last_match(1)}\n" }
+                   .gsub(%r{</p>|<br\s*/?>}, "\n")
+                   .gsub('<li>', '- ')
+                   .gsub(/<[^>]+>/, '')
+    CGI.unescapeHTML(text).gsub(/\n{3,}/, "\n\n").strip + "\n"
+  end
+
+  # Problem text is never cached: part 2 appears once part 1 is solved.
+  def puzzle(year, day)
+    dir = File.join(CACHE, year.to_s, format('day%02d', day))
+    FileUtils.mkdir_p(dir)
+    input = File.join(dir, 'input.txt')
+    File.write(input, fetch("/#{year}/day/#{day}/input")) unless File.exist?(input)
+    [html_to_problem(fetch("/#{year}/day/#{day}")), File.read(input)]
+  end
+
+  # --- Interactive picking -------------------------------------------------
+
+  def choose(title, items, allow_custom: false)
+    puts title
+    items.each_with_index { |item, i| puts format('%3d) %s', i + 1, item) }
+    loop do
+      print allow_custom ? 'Number (or type a name): ' : 'Number: '
+      answer = $stdin.gets&.strip or abort
+      return items[answer.to_i - 1] if answer.match?(/\A\d+\z/) && answer.to_i.between?(1, items.size)
+      return answer if allow_custom && !answer.empty? && !answer.match?(/\A\d+\z/)
+    end
+  end
+
+  def models_for(harness)
+    case harness
+    when 'opencode' then `opencode models`.lines.map(&:strip).reject(&:empty?)
+    when 'claude' then %w[opus sonnet haiku fable]
+    end
+  end
+
+  # --- Isolation -----------------------------------------------------------
+
+  def host_allowed?(host, allowed)
+    allowed.any? { |a| host == a || host.end_with?(".#{a}") }
+  end
+
+  # Minimal HTTPS CONNECT proxy: only tunnels to allowed hosts.
+  def start_proxy(allowed)
+    server = TCPServer.new('127.0.0.1', 0)
+    Thread.new do
+      loop do
+        client = server.accept
+        Thread.new(client) { |c| handle_proxy_client(c, allowed) }
+      end
+    rescue IOError
+      nil # server closed
+    end
+    server
+  end
+
+  def handle_proxy_client(client, allowed)
+    method, target = client.gets.to_s.split
+    nil while (line = client.gets) && line != "\r\n"
+    host, port = target.to_s.split(':')
+    unless method == 'CONNECT' && host && host_allowed?(host, allowed)
+      warn "[aoc-bench proxy] blocked #{method} #{target}"
+      client.write("HTTP/1.1 403 Forbidden\r\n\r\n")
+      return
+    end
+    upstream = TCPSocket.new(host, (port || 443).to_i)
+    client.write("HTTP/1.1 200 Connection Established\r\n\r\n")
+    [[client, upstream], [upstream, client]].map do |from, to|
+      Thread.new do
+        IO.copy_stream(from, to)
+      rescue IOError, SystemCallError
+        nil
+      ensure
+        to.close_write rescue nil # rubocop:disable Style/RescueModifier
+      end
+    end.each(&:join)
+  rescue StandardError => e
+    warn "[aoc-bench proxy] #{target}: #{e.message}"
+  ensure
+    upstream&.close
+    client.close
+  end
+
+  # Past agent sessions/snapshots may contain solutions. opencode gets a fresh data dir instead.
+  PRIVATE_DIRS = %w[~/.local/share/opencode ~/.codex ~/.claude/projects ~/.claude/history.jsonl
+                    ~/.claude/file-history ~/.claude/todos ~/.claude/shell-snapshots ~/.claude/sessions].freeze
+
+  def sandbox_profile
+    denied = [REPO, CACHE, File.dirname(SESSION_FILE), *PRIVATE_DIRS.map { |d| File.expand_path(d) }]
+    <<~SB
+      (version 1)
+      (allow default)
+      (deny network*)
+      (allow network* (remote ip "localhost:*"))
+      (allow network-bind network-inbound (local ip "localhost:*"))
+      (allow network* (remote unix-socket))
+      (deny file-read* file-write*
+        #{denied.map { |d| "(subpath #{d.inspect})" }.join("\n  ")})
+    SB
+  end
+
+  # --- Harness commands ----------------------------------------------------
+
+  def prompt(lang)
+    lang_rule = lang ? "You must write the solution in #{lang}." : 'Use any programming language you like.'
+    <<~PROMPT
+      Solve the Advent of Code puzzle described in problem.md, using the puzzle input in input.txt.
+      #{lang_rule}
+      Write the solution code in this directory, run it on input.txt, and print the answer for every part described in problem.md.
+      The program must read input.txt from the same directory as the source file (not the current working directory), so it can be run from anywhere.
+      The final solution must be easy for a human to read: one clean file, clear names, simple structure, short comments only where the logic is not obvious. Remove scratch or debug files.
+      Work only from these files: you have no internet access and no other resources.
+      End your reply with the final answers as lines "Part 1: <answer>" and "Part 2: <answer>" (if part 2 is present).
+    PROMPT
+  end
+
+  def command(harness, model, text)
+    case harness
+    when 'claude'
+      ['claude', '-p', '--safe-mode', '--no-chrome', '--strict-mcp-config', '--no-session-persistence',
+       '--disallowedTools', 'WebSearch,WebFetch', '--permission-mode', 'bypassPermissions', '--model', model, text]
+    when 'opencode'
+      ['opencode', 'run', '--standalone', '--auto', '--archived', '--model', model, text]
+    end
+  end
+
+  OPENCODE_CONFIG = { '$schema' => 'https://opencode.ai/config.json',
+                      'permission' => { 'webfetch' => 'deny', 'websearch' => 'deny' } }.freeze
+
+  # --- Main ----------------------------------------------------------------
+
+  def run(argv)
+    opts = { allow: [] }
+    parser = OptionParser.new do |o|
+      o.banner = 'Usage: bin/aoc-bench YEAR DAY [options]'
+      o.on('--harness NAME', HARNESSES) { |v| opts[:harness] = v }
+      o.on('--model NAME') { |v| opts[:model] = v }
+      o.on('--lang LANG', 'Force a language (default: model chooses)') { |v| opts[:lang] = v }
+      o.on('--allow-host HOST', 'Extra host the harness may reach') { |v| opts[:allow] << v }
+    end
+    year, day = parser.parse(argv).map(&:to_i)
+    abort parser.help unless year&.positive? && day&.between?(1, 25)
+
+    problem, input = puzzle(year, day)
+    harness = opts[:harness] || choose('Harness:', HARNESSES)
+    model = opts[:model] || choose("Model for #{harness}:", models_for(harness), allow_custom: true)
+
+    work = Dir.mktmpdir('aoc-bench-')
+    File.write(File.join(work, 'problem.md'), problem)
+    File.write(File.join(work, 'input.txt'), input)
+    if harness == 'opencode'
+      File.write(File.join(work, 'opencode.json'), JSON.pretty_generate(OPENCODE_CONFIG))
+      data = Dir.mktmpdir('aoc-bench-data-')
+      FileUtils.mkdir_p(File.join(data, 'opencode'))
+      FileUtils.cp(File.expand_path('~/.local/share/opencode/auth.json'), File.join(data, 'opencode'))
+    end
+    profile = File.join(Dir.tmpdir, "aoc-bench-#{Process.pid}.sb")
+    File.write(profile, sandbox_profile)
+
+    proxy = start_proxy(ALLOWED_HOSTS.fetch(harness) + opts[:allow])
+    url = "http://127.0.0.1:#{proxy.addr[1]}"
+    env = %w[HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy].to_h { |k| [k, url] }
+                                                                               .merge('NO_PROXY' => 'localhost,127.0.0.1', 'no_proxy' => 'localhost,127.0.0.1',
+                                                                                      'NODE_USE_ENV_PROXY' => '1', 'AOC_SESSION' => nil, 'XDG_DATA_HOME' => data)
+
+    out_dir = File.join(REPO, 'ia', year.to_s, format('day%02d_%s_%s', day, harness, model.gsub(/[^\w.-]/, '_')))
+    FileUtils.mkdir_p(out_dir)
+    log = File.open(File.join(out_dir, 'transcript.txt'), 'w')
+    puts "Running #{harness} / #{model} in #{work}#{" (lang: #{opts[:lang]})" if opts[:lang]}"
+    started = Time.now
+    status = Open3.popen2e(env, 'sandbox-exec', '-f', profile, *command(harness, model, prompt(opts[:lang])),
+                           chdir: work) do |stdin, out, wait|
+      stdin.close
+      out.each_line do |l| 
+        print l
+        log.write(l)
+      end
+      wait.value
+    end
+    elapsed = (Time.now - started).round
+    log.puts "\n[aoc-bench] exit=#{status.exitstatus} elapsed=#{elapsed}s"
+    log.close
+
+    Dir.children(work).reject { |f| %w[problem.md opencode.json].include?(f) }
+       .each { |f| FileUtils.cp_r(File.join(work, f), out_dir) }
+    puts "\n[aoc-bench] #{harness}/#{model}: exit #{status.exitstatus}, #{elapsed}s -> #{out_dir}"
+  ensure
+    proxy&.close
+    FileUtils.rm_rf(work) if work
+    FileUtils.rm_rf(data) if data
+    FileUtils.rm_f(profile) if profile
+  end
+end
+
+AocBench.run(ARGV) if $PROGRAM_NAME == __FILE__
