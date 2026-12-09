@@ -2,21 +2,7 @@ lines = File.readlines(File.join(__dir__, 'day08.txt'), chomp: true)
 
 seed = lines[0].match(/Seed: (\w+)/).captures[0]
 password_start = lines[1].match(/Password start: (\d+)/).captures[0].to_i
-password_lenght = lines[2].match(/Password length: (\d+)/).captures[0].to_i
-
-needed_length = password_start + password_lenght
-extended_seed = seed
-index = 0
-
-until extended_seed.length > needed_length
-  index += 1
-  extended_seed += extended_seed[index-1, index].reverse
-end
-
-password = extended_seed[password_start-1, password_lenght]
-puts "part1: #{password}"
-
-############################
+password_length = lines[2].match(/Password length: (\d+)/).captures[0].to_i
 
 MAX_ITER = 100
 
@@ -50,8 +36,8 @@ def find_password(seed, start, length)
   end.reverse.join
 end
 
-puts "part1: #{find_password(seed, password_start, password_lenght)}"
+puts "part1: #{find_password(seed, password_start, password_length)}"
 
 MAX_ITER = 100000000 # rubocop:disable Lint/ConstantReassignment
 
-puts "part2: #{find_password(seed, password_start + 100_000_000_000_000, password_lenght)}"
+puts "part2: #{find_password(seed, password_start + 100_000_000_000_000, password_length)}"
