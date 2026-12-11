@@ -340,3 +340,156 @@ end.sum
 display_map(map, {})
 
 puts "part2: #{price}"
+
+# === Version optimisée (bitmasks + Union-Find en O(α(N))) ===
+# Directions en bitmask : 1=up, 2=down, 4=left, 8=right
+OPT_MASK = { '|' => 3, '-' => 12, 'F' => 10, '7' => 6, 'L' => 9, 'J' => 5 }.freeze
+OPT_CHAR = OPT_MASK.invert.freeze
+OPT_OPP  = { 1 => 2, 2 => 1, 4 => 8, 8 => 4 }.freeze
+
+def solve_fast(lines)
+  h = lines.size
+  w = lines[0].size
+  n = h * w
+  grid = lines.join.chars
+  forbid = Array.new(n, 0)
+  parent = Array.new(n) { |i| i }
+  comp_size = Array.new(n, 1)
+  total_pipes = 0
+
+  find = lambda do |u|
+    u = parent[u] = parent[parent[u]] while parent[u] != u
+    u
+  end
+
+  union = lambda do |u, v|
+    ru = find.call(u)
+    rv = find.call(v)
+    return if ru == rv
+
+    ru, rv = rv, ru if comp_size[ru] < comp_size[rv]
+    parent[rv] = ru
+    comp_size[ru] += comp_size[rv]
+  end
+
+  neighbors = lambda do |u|
+    r = u / w
+    c = u % w
+    res = []
+    res << [1, u - w] if r > 0
+    res << [2, u + w] if r + 1 < h
+    res << [4, u - 1] if c > 0
+    res << [8, u + 1] if c + 1 < w
+    res
+  end
+
+  connect_pipe = lambda do |u, mask|
+    neighbors.call(u).each { |bit, v| union.call(u, v) if (mask & bit) != 0 }
+  end
+
+  n.times do |u|
+    ch = grid[u]
+    next if ch == '#'
+
+    total_pipes += 1
+    connect_pipe.call(u, OPT_MASK[ch]) if ch != '.'
+  end
+
+  propagate = lambda do |queue|
+    in_q = {}
+    queue.each { |u| in_q[u] = true }
+    until queue.empty?
+      u = queue.shift
+      in_q.delete(u)
+      next unless grid[u] == '.'
+
+      forced = 0
+      possible = 0
+      f_cnt = 0
+      p_cnt = 0
+      neighbors.call(u).each do |bit, v|
+        next if (forbid[u] & bit) != 0
+
+        vch = grid[v]
+        next if vch == '#'
+
+        if vch == '.'
+          possible |= bit
+          p_cnt += 1
+        elsif (OPT_MASK[vch] & OPT_OPP[bit]) != 0
+          forced |= bit
+          possible |= bit
+          f_cnt += 1
+          p_cnt += 1
+        end
+      end
+
+      mask = if f_cnt == 2
+               forced
+             else
+               (p_cnt == 2 ? possible : nil)
+             end
+      next unless mask
+
+      grid[u] = OPT_CHAR[mask]
+      connect_pipe.call(u, mask)
+      neighbors.call(u).each do |_bit, v|
+        if grid[v] == '.' && !in_q[v]
+          in_q[v] = true
+          queue << v
+        end
+      end
+    end
+  end
+
+  score = lambda do
+    s = 0
+    n.times do |u|
+      c = COSTS[grid[u]]
+      s += c * (1 + (u / w) + (1000 * (u % w))) if c > 0
+    end
+    s
+  end
+
+  # Part 1 : propagation locale uniquement
+  dots = (0...n).select { |u| grid[u] == '.' }
+  propagate.call(dots.dup)
+  part1 = score.call
+
+  # Part 2 : interdit toute arête entre deux '.' qui fermerait une sous-boucle (DSU en O(1))
+  dots.select! { |u| grid[u] == '.' }
+  loop do
+    to_check = []
+    dots.each do |u|
+      next unless grid[u] == '.'
+
+      ru = find.call(u)
+      next if comp_size[ru] >= total_pipes
+
+      neighbors.call(u).each do |bit, v|
+        next if [1, 4].include?(bit) # ne teste chaque arête qu'une fois (down / right)
+        next if (forbid[u] & bit) != 0 || grid[v] != '.'
+        next unless find.call(v) == ru
+
+        forbid[u] |= bit
+        forbid[v] |= OPT_OPP[bit]
+        to_check << u << v
+      end
+    end
+    break if to_check.empty?
+
+    propagate.call(to_check)
+    dots.select! { |u| grid[u] == '.' }
+  end
+
+  # shortcut: pas de fallback backtracking si un input avait un trou encore ambigu après DSU
+  raise "Unresolved dots: #{dots.size}" unless dots.empty?
+
+  [part1, score.call]
+end
+
+t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+opt_p1, opt_p2 = solve_fast($lines)
+elapsed_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000).round(1)
+puts "optimized part1: #{opt_p1}, part2: #{opt_p2} (#{elapsed_ms} ms)"
+raise "Mismatch part2: #{opt_p2} != #{price}" unless opt_p2 == price
