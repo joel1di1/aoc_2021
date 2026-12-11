@@ -237,28 +237,23 @@ def find_direction(symbol, dir)
 end
 
 def no_local_loop?(map, x, y, test_map, visited = Set.new, dir = nil) # rubocop:disable Metrics/ParameterLists
-  return true if map.size == visited.size + $hash_count
-  return false if visited.include?([x, y])
-  
-  symbol = sym_with(map, test_map, [x, y])
-  return true if symbol == '.'
+  loop do
+    return true if map.size == visited.size + $hash_count
+    return false if visited.include?([x, y])
 
-  visited << [x, y]
+    symbol = sym_with(map, test_map, [x, y])
+    return true if symbol == '.'
 
-  
-  dir = find_direction(symbol, dir)
-  c = case dir
-      when :up
-        [x-1, y]
-      when :down
-        [x+1, y]
-      when :left
-        [x, y-1]
-      when :right
-        [x, y+1]
-      end
-  
-  no_local_loop?(map, c[0], c[1], test_map, visited, dir)
+    visited << [x, y]
+
+    dir = find_direction(symbol, dir)
+    x, y = case dir
+           when :up    then [x-1, y]
+           when :down  then [x+1, y]
+           when :left  then [x, y-1]
+           when :right then [x, y+1]
+           end
+  end
 end
 
 def valid?(map, x, y, symbol, test_map)
@@ -306,59 +301,29 @@ def display_map(map, test_map)
   end
 end
 
-def fill_hole(map, x, y, test_map)
-  # puts "Filling hole at (#{x}, #{y})"
-  if sym_with(map, test_map, [x, y]) != '.'
-    # puts "\tCell at (#{x}, #{y}) is not a hole."
-    return true 
-  end
+def fill_hole(map, positions, idx, test_map)
+  return true if idx == positions.size
+
+  x, y = positions[idx]
 
   (0...SYMBOLS.size).each do |i|
-    sym_index = i
-    sym = SYMBOLS[sym_index]
-    unless valid?(map, x, y, sym, test_map.merge({ [x, y] => sym }))
-      # puts "\tSymbol #{sym} is not valid at (#{x}, #{y}), trying next symbol."
-      next 
-    end
+    sym = SYMBOLS[i]
+    next unless valid?(map, x, y, sym, test_map.merge({ [x, y] => sym }))
 
-    # puts "\tSymbol #{sym} is valid at (#{x}, #{y})."
-    
-    snapshot = test_map.dup
     test_map[[x, y]] = sym
+    return true if fill_hole(map, positions, idx + 1, test_map)
 
-    all_neighbors_ok = [[-1, 0], [1, 0], [0, -1], [0, 1]].all? do |dx, dy|
-      nx = x + dx
-      ny = y + dy
-      next true if sym_with(map, test_map, [nx, ny]) != '.'
-
-      # puts "\tNeighbor at (#{nx}, #{ny}) is a hole, attempting to fill it."
-
-      fill_hole(map, nx, ny, test_map)
-    end
-    unless all_neighbors_ok
-      test_map.replace(snapshot) 
-      next 
-    end
-
-
-    # puts "\tSuccessfully filled hole at (#{x}, #{y}) with symbol #{sym}."
-    return true
+    test_map.delete([x, y])
   end
 
-  # puts "\tFailed to fill hole at (#{x}, #{y}), backtracking.\n"
-  test_map.delete([x, y])
   false
 end
 
-empty_positions.each do |x, y|
-  next if map[[x, y]] != '.'
-
-  test_map = {}
-  fill_hole(map, x, y, test_map)
-  test_map.each do |coords, sym|
-    x, y = coords
-    map[[x, y]] = sym
-  end
+test_map = {}
+fill_hole(map, empty_positions.to_a, 0, test_map)
+test_map.each do |coords, sym|
+  x, y = coords
+  map[[x, y]] = sym
 end
 
 def cost_map(map, x, y)
